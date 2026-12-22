@@ -1,0 +1,837 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Droplets,
+  FlaskConical,
+  Gauge,
+  Info,
+  RotateCcw,
+  Scale,
+  ShieldCheck,
+  Wind,
+  XCircle,
+} from "lucide-react";
+import {
+  ActivatedSludgeInput,
+  DEFAULT_ACTIVATED_SLUDGE_INPUT,
+  calculateActivatedSludge,
+} from "@/lib/engineering/activatedSludge";
+import {
+  DEFAULT_EFFLUENT_MEASUREMENT,
+  EffluentMeasurement,
+  RegulationMode,
+  evaluateThaiLawCompliance,
+} from "@/lib/regulations/thaiLaw2560";
+import {
+  V1_TREE_ENGINE_CONSTRAINTS,
+  createPlaceholderSoftSensorResult,
+} from "@/lib/ml/treeEngine";
+
+type NumericFieldConfig<T> = {
+  key: keyof T;
+  label: string;
+  unit: string;
+  step: number;
+  min?: number;
+  max?: number;
+  hint?: string;
+};
+
+const PROCESS_INPUT_FIELDS: NumericFieldConfig<ActivatedSludgeInput>[] = [
+  {
+    key: "flowM3PerDay",
+    label: "Flowrate (Q)",
+    unit: "m³/d",
+    step: 50,
+    min: 1,
+    hint: "อัตราการไหลน้ำเสียเข้าระบบ",
+  },
+  {
+    key: "influentBodMgL",
+    label: "Influent BOD₅ (S₀)",
+    unit: "mg/L",
+    step: 5,
+    min: 1,
+    hint: "ค่าความสกปรก BOD₅ ขาเข้า",
+  },
+  {
+    key: "effluentBodMgL",
+    label: "Target Effluent BOD₅ (S)",
+    unit: "mg/L",
+    step: 1,
+    min: 0,
+    hint: "ค่า BOD₅ เป้าหมายขาออก",
+  },
+  {
+    key: "mlssMgL",
+    label: "MLSS (X_MLSS)",
+    unit: "mg/L",
+    step: 100,
+    min: 100,
+    hint: "ความเข้มข้นตะกอนในถังเติมอากาศ",
+  },
+  {
+    key: "mlvssFraction",
+    label: "MLVSS / MLSS Ratio",
+    unit: "-",
+    step: 0.01,
+    min: 0.1,
+    max: 1,
+    hint: "ค่าทั่วไป 0.75–0.85",
+  },
+  {
+    key: "srtDays",
+    label: "SRT / MCRT (θc)",
+    unit: "d",
+    step: 0.5,
+    min: 0.5,
+    hint: "อายุตะกอน (CAS: 5–15 d)",
+  },
+  {
+    key: "returnSludgeConcentrationMgL",
+    label: "RAS Concentration (X_r)",
+    unit: "mg/L",
+    step: 200,
+    min: 500,
+    hint: "ความเข้มข้นตะกอนหมุนเวียนกลับ",
+  },
+  {
+    key: "yieldCoeffY",
+    label: "Yield Coefficient (Y)",
+    unit: "g VSS/g BOD",
+    step: 0.02,
+    min: 0.1,
+    max: 1.5,
+    hint: "ค่าทั่วไป 0.40–0.80",
+  },
+  {
+    key: "decayCoeffKd",
+    label: "Decay Coeff (k_d)",
+    unit: "d⁻¹",
+    step: 0.005,
+    min: 0,
+    max: 0.5,
+    hint: "ค่าทั่วไป 0.04–0.10",
+  },
+  {
+    key: "bodUltFactor",
+    label: "BOD₅ / BOD_L Factor (f)",
+    unit: "-",
+    step: 0.01,
+    min: 0.1,
+    max: 1,
+    hint: "Metcalf & Eddy default: 0.68",
+  },
+];
+
+const EFFLUENT_INPUT_FIELDS: NumericFieldConfig<EffluentMeasurement>[] = [
+  { key: "bod", label: "BOD₅", unit: "mg/L", step: 1, min: 0 },
+  { key: "cod", label: "COD", unit: "mg/L", step: 5, min: 0 },
+  { key: "tss", label: "TSS", unit: "mg/L", step: 1, min: 0 },
+  { key: "tkn", label: "TKN", unit: "mg/L", step: 1, min: 0 },
+  { key: "oilAndGrease", label: "Oil & Grease", unit: "mg/L", step: 0.5, min: 0 },
+  { key: "pH", label: "pH", unit: "-", step: 0.1, min: 0, max: 14 },
+  { key: "temperatureC", label: "Temperature", unit: "°C", step: 0.5, min: 0, max: 100 },
+];
+
+const EFFLUENT_PRESETS: {
+  id: string;
+  label: string;
+  description: string;
+  values: EffluentMeasurement;
+}[] = [
+  {
+    id: "pass",
+    label: "เคส 1: ผ่านเกณฑ์",
+    description: "ผ่านทุกพารามิเตอร์ พ.ศ. 2560",
+    values: {
+      bod: 12,
+      cod: 68,
+      tss: 24,
+      tkn: 35,
+      oilAndGrease: 2.0,
+      pH: 7.2,
+      temperatureC: 30,
+    },
+  },
+  {
+    id: "bod_cod_fail",
+    label: "เคส 2: เกิน BOD/COD",
+    description: "เกินเกณฑ์โรงงานทั่วไป แต่ลองสลับโหมดนิคมฯ ได้",
+    values: {
+      bod: 48,
+      cod: 215,
+      tss: 42,
+      tkn: 62,
+      oilAndGrease: 3.5,
+      pH: 7.0,
+      temperatureC: 32,
+    },
+  },
+  {
+    id: "ph_temp_fail",
+    label: "เคส 3: pH/Temp นอกช่วง",
+    description: "ค่ากรดและอุณหภูมิเกินขีดจำกัดทั้ง 2 โหมด",
+    values: {
+      bod: 16,
+      cod: 95,
+      tss: 30,
+      tkn: 40,
+      oilAndGrease: 2.5,
+      pH: 4.8,
+      temperatureC: 43.5,
+    },
+  },
+];
+
+function formatNumber(value: number, digits = 2): string {
+  if (!Number.isFinite(value)) return "—";
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+export default function HomePage() {
+  const [designInput, setDesignInput] = useState<ActivatedSludgeInput>(
+    DEFAULT_ACTIVATED_SLUDGE_INPUT
+  );
+  const [effluent, setEffluent] = useState<EffluentMeasurement>(
+    DEFAULT_EFFLUENT_MEASUREMENT
+  );
+  const [regulationMode, setRegulationMode] =
+    useState<RegulationMode>("factory_2560");
+
+  const sizingOutcome = useMemo(() => {
+    try {
+      return {
+        result: calculateActivatedSludge(designInput),
+        error: null as string | null,
+      };
+    } catch (err) {
+      return {
+        result: null,
+        error: err instanceof Error ? err.message : "Invalid process input.",
+      };
+    }
+  }, [designInput]);
+
+  const compliance = useMemo(
+    () => evaluateThaiLawCompliance(effluent, regulationMode),
+    [effluent, regulationMode]
+  );
+
+  const softSensorPlaceholder = useMemo(
+    () => createPlaceholderSoftSensorResult(),
+    []
+  );
+
+  const handleDesignChange = (
+    key: keyof ActivatedSludgeInput,
+    rawValue: string
+  ) => {
+    const parsed = Number(rawValue);
+    setDesignInput((prev) => ({
+      ...prev,
+      [key]: rawValue === "" ? Number.NaN : parsed,
+    }));
+  };
+
+  const handleEffluentChange = (
+    key: keyof EffluentMeasurement,
+    rawValue: string
+  ) => {
+    const parsed = Number(rawValue);
+    setEffluent((prev) => ({
+      ...prev,
+      [key]: rawValue === "" ? Number.NaN : parsed,
+    }));
+  };
+
+  const handleSyncTargetBod = () => {
+    if (Number.isFinite(designInput.effluentBodMgL)) {
+      setEffluent((prev) => ({
+        ...prev,
+        bod: designInput.effluentBodMgL,
+      }));
+    }
+  };
+
+  const handleResetAll = () => {
+    setDesignInput(DEFAULT_ACTIVATED_SLUDGE_INPUT);
+    setEffluent(DEFAULT_EFFLUENT_MEASUREMENT);
+    setRegulationMode("factory_2560");
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-cyan-50/60 via-slate-50 to-slate-100">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-600 to-teal-600 text-white shadow-sm">
+              <Droplets className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+                  AquaTwin AI
+                </h1>
+                <span className="rounded-full bg-cyan-100 px-2.5 py-0.5 text-xs font-semibold text-cyan-800">
+                  V1 Foundation
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 sm:text-sm">
+                Activated Sludge Sizing · Thai Effluent Standard B.E. 2560 · Pure TS Soft-Sensor Interface
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 sm:inline-flex">
+              Pure TS Engine · No ONNX
+            </span>
+            <button
+              type="button"
+              onClick={handleResetAll}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 active:scale-[0.98]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              รีเซ็ตค่าเริ่มต้น
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        {/* Data Transparency Banner (Mandatory Guardrail) */}
+        <section
+          aria-label="Data Transparency Banner"
+          data-testid="transparency-banner"
+          className="flex items-start gap-3 rounded-2xl border border-amber-300/80 bg-amber-50/90 p-4 text-amber-950 shadow-sm"
+        >
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+          <div className="space-y-1 text-xs leading-relaxed sm:text-sm">
+            <p className="font-semibold text-amber-900">
+              Data Transparency Notice (ประกาศความโปร่งใสแหล่งที่มาข้อมูล)
+            </p>
+            <p className="text-amber-900/90">
+              ระบบนี้ใช้<strong>สูตรวิศวกรรมสิ่งแวดล้อมมาตรฐาน</strong> (Metcalf &amp; Eddy 5th Ed.)
+              และ<strong>ค่าพารามิเตอร์แบบ benchmark / simulator</strong> เพื่อการศึกษาและการจัดทำพอร์ตโฟลิโอเท่านั้น
+              — <strong>ไม่ใช่ข้อมูลจริงจากโรงงานอุตสาหกรรมในประเทศไทย</strong>{" "}
+              (ข้อมูลชุด benchmark ในอนาคต เช่น Kaggle Wastewater, Melbourne Industrial WWTP CC BY 4.0
+              และ IWA BSM จะถูกระบุแหล่งที่มาอย่างชัดเจนทุกครั้ง)
+            </p>
+          </div>
+        </section>
+
+        {/* Main Responsive Grid */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Left Column: Inputs */}
+          <div className="space-y-6 lg:col-span-5">
+            {/* Activated Sludge Inputs */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-4 flex items-center gap-2.5 border-b border-slate-100 pb-3">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-50 text-cyan-700">
+                  <FlaskConical className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    พารามิเตอร์ออกแบบ Activated Sludge
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Steady-state mass balance (Metcalf &amp; Eddy)
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {PROCESS_INPUT_FIELDS.map((field) => {
+                  const val = designInput[field.key];
+                  return (
+                    <label
+                      key={field.key}
+                      className="flex flex-col gap-1 rounded-xl border border-slate-200/80 bg-slate-50/60 p-2.5 transition focus-within:border-cyan-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-cyan-500/15"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700">
+                          {field.label}
+                        </span>
+                        <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                          {field.unit}
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        step={field.step}
+                        min={field.min}
+                        max={field.max}
+                        value={Number.isFinite(val) ? val : ""}
+                        onChange={(e) =>
+                          handleDesignChange(field.key, e.target.value)
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-sm font-medium text-slate-900 outline-none focus:border-cyan-500"
+                      />
+                      {field.hint && (
+                        <span className="text-[11px] text-slate-500">
+                          {field.hint}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+
+              {sizingOutcome.error && (
+                <div className="mt-4 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-700">
+                  <XCircle className="h-4 w-4 shrink-0" />
+                  <span>{sizingOutcome.error}</span>
+                </div>
+              )}
+            </section>
+
+            {/* Effluent Compliance Inputs */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-50 text-teal-700">
+                    <Scale className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      ค่าน้ำทิ้งสำหรับตรวจกฎหมายไทย
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      ปรับค่าเพื่อตรวจผล PASS / FAIL แบบเรียลไทม์
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSyncTargetBod}
+                  className="rounded-lg bg-cyan-50 px-2.5 py-1 text-xs font-semibold text-cyan-800 transition hover:bg-cyan-100"
+                >
+                  ดึงค่า BOD₅ เป้าหมาย (S)
+                </button>
+              </div>
+
+              {/* Quick Test Presets */}
+              <div className="mb-4 flex flex-wrap gap-2">
+                {EFFLUENT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setEffluent(preset.values)}
+                    title={preset.description}
+                    className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 transition hover:border-cyan-400 hover:bg-cyan-50 hover:text-cyan-900"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {EFFLUENT_INPUT_FIELDS.map((field) => {
+                  const val = effluent[field.key];
+                  return (
+                    <label
+                      key={field.key}
+                      className="flex flex-col gap-1 rounded-xl border border-slate-200/80 bg-slate-50/60 p-2.5 focus-within:border-teal-500 focus-within:bg-white"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-slate-700">
+                          {field.label}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {field.unit}
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        step={field.step}
+                        min={field.min}
+                        max={field.max}
+                        value={Number.isFinite(val) ? val : ""}
+                        onChange={(e) =>
+                          handleEffluentChange(field.key, e.target.value)
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-sm font-medium text-slate-900 outline-none focus:border-teal-500"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+
+          {/* Right Column: Engineering Outputs, Regulation Checker, AI Soft-Sensor Placeholder */}
+          <div className="space-y-6 lg:col-span-7">
+            {/* Activated Sludge Outputs */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
+                    <Activity className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      ผลคำนวณออกแบบถังเติมอากาศ (Metcalf &amp; Eddy)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Reactor Sizing, Solids Recycle &amp; Carbonaceous Oxygen Demand
+                    </p>
+                  </div>
+                </div>
+                {sizingOutcome.result && (
+                  <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+                    BOD₅ Removal{" "}
+                    {formatNumber(sizingOutcome.result.bodRemovalEfficiencyPct, 1)}%
+                  </span>
+                )}
+              </div>
+
+              {sizingOutcome.result ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <div className="rounded-xl border border-cyan-100 bg-cyan-50/50 p-3.5">
+                      <p className="text-xs font-medium text-cyan-800">
+                        ปริมาตรถังเติมอากาศ (V)
+                      </p>
+                      <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                        {formatNumber(sizingOutcome.result.aerationVolumeM3, 1)}
+                      </p>
+                      <p className="text-xs text-slate-600">m³</p>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                      <p className="text-xs font-medium text-slate-600">
+                        เวลากักเก็บ (HRT)
+                      </p>
+                      <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                        {formatNumber(sizingOutcome.result.hrtHours, 2)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        h ({formatNumber(sizingOutcome.result.hrtDays, 3)} d)
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                      <p className="text-xs font-medium text-slate-600">
+                        F/M Ratio (MLVSS)
+                      </p>
+                      <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                        {formatNumber(sizingOutcome.result.fmRatio, 3)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        kg BOD/(kg MLVSS·d)
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                      <p className="text-xs font-medium text-slate-600">
+                        SRT / MCRT (θc)
+                      </p>
+                      <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                        {formatNumber(sizingOutcome.result.srtDays, 1)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        d · MLVSS {formatNumber(sizingOutcome.result.mlvssMgL, 0)} mg/L
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                      <p className="flex items-center gap-1 text-xs font-medium text-slate-600">
+                        <Gauge className="h-3.5 w-3.5 text-cyan-600" />
+                        หมุนเวียนตะกอน (RAS)
+                      </p>
+                      <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                        {formatNumber(sizingOutcome.result.rasFlowM3PerDay, 1)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        m³/d (R = {formatNumber(sizingOutcome.result.rasRecycleRatio, 3)})
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-teal-100 bg-teal-50/50 p-3.5">
+                      <p className="flex items-center gap-1 text-xs font-medium text-teal-800">
+                        <Wind className="h-3.5 w-3.5 text-teal-600" />
+                        ออกซิเจนที่ต้องการ (O₂)
+                      </p>
+                      <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                        {formatNumber(sizingOutcome.result.oxygenDemandKgPerDay, 1)}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        kg O₂/d ({formatNumber(sizingOutcome.result.oxygenDemandKgPerHour, 1)} kg/h)
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Secondary Engineering Metrics */}
+                  <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200/70 bg-slate-50/60 p-3 text-xs text-slate-600 sm:grid-cols-3">
+                    <div>
+                      <span className="font-medium text-slate-700">Y_obs:</span>{" "}
+                      <span className="font-mono">
+                        {formatNumber(sizingOutcome.result.observedYield, 3)}
+                      </span>{" "}
+                      g VSS/g BOD
+                    </div>
+                    <div>
+                      <span className="font-medium text-slate-700">OLR:</span>{" "}
+                      <span className="font-mono">
+                        {formatNumber(
+                          sizingOutcome.result.volumetricLoadingKgBodPerM3Day,
+                          3
+                        )}
+                      </span>{" "}
+                      kg BOD/(m³·d)
+                    </div>
+                    <div>
+                      <span className="font-medium text-slate-700">P_x,vss:</span>{" "}
+                      <span className="font-mono">
+                        {formatNumber(
+                          sizingOutcome.result.biomassWastedKgVssPerDay,
+                          1
+                        )}
+                      </span>{" "}
+                      kg VSS/d
+                    </div>
+                  </div>
+
+                  {/* Typical CAS Range Envelope */}
+                  <div>
+                    <p className="mb-2 text-xs font-semibold text-slate-600">
+                      ตรวจสอบช่วงออกแบบทั่วไปของระบบ Conventional Activated Sludge (CAS)
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {sizingOutcome.result.designRangeChecks.map((check) => (
+                        <div
+                          key={check.key}
+                          className={`rounded-xl border px-3 py-2 text-xs ${
+                            check.inRange
+                              ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                              : "border-amber-200 bg-amber-50/80 text-amber-900"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between font-semibold">
+                            <span>{check.label}</span>
+                            <span>{check.inRange ? "IN" : "OUT"}</span>
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px]">
+                            {formatNumber(check.value, check.key === "fmRatio" || check.key === "rasRatio" ? 2 : 1)} ({check.typicalMin}–{check.typicalMax})
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  กรุณาแก้ไขค่าพารามิเตอร์ให้ถูกต้องเพื่อคำนวณผลลัพธ์
+                </div>
+              )}
+            </section>
+
+            {/* Thai Law B.E. 2560 Compliance Checker */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-4 flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                    <ShieldCheck className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      ระบบตรวจมาตรฐานน้ำทิ้งกฎหมายไทย
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      สลับเกณฑ์ตรวจเทียบได้แบบเรียลไทม์
+                    </p>
+                  </div>
+                </div>
+
+                {/* Overall Status Pill */}
+                <div
+                  data-testid="overall-compliance-badge"
+                  className={`inline-flex items-center gap-1.5 self-start rounded-full px-3.5 py-1.5 text-xs font-bold sm:self-auto ${
+                    compliance.overallStatus === "PASS"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-rose-100 text-rose-800"
+                  }`}
+                >
+                  {compliance.overallStatus === "PASS" ? (
+                    <CheckCircle2 className="h-4 w-4" />
+                  ) : (
+                    <XCircle className="h-4 w-4" />
+                  )}
+                  <span>
+                    {compliance.overallStatus} ({compliance.passedCount}/
+                    {compliance.totalCount})
+                  </span>
+                </div>
+              </div>
+
+              {/* Regulation Mode Switcher */}
+              <div
+                role="tablist"
+                aria-label="โหมดเกณฑ์กฎหมายน้ำทิ้ง"
+                className="mb-3 grid grid-cols-1 gap-2 rounded-xl bg-slate-100 p-1 sm:grid-cols-2"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={regulationMode === "factory_2560"}
+                  onClick={() => setRegulationMode("factory_2560")}
+                  className={`rounded-lg px-3 py-2 text-left text-xs font-semibold transition sm:text-center ${
+                    regulationMode === "factory_2560"
+                      ? "bg-white text-cyan-900 shadow-sm ring-1 ring-slate-200"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  โหมด 1: โรงงานทั่วไป พ.ศ. 2560
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={regulationMode === "industrial_estate"}
+                  onClick={() => setRegulationMode("industrial_estate")}
+                  className={`rounded-lg px-3 py-2 text-left text-xs font-semibold transition sm:text-center ${
+                    regulationMode === "industrial_estate"
+                      ? "bg-white text-cyan-900 shadow-sm ring-1 ring-slate-200"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  โหมด 2: ส่งเข้าระบบบำบัดนิคมอุตสาหกรรม
+                </button>
+              </div>
+
+              <div className="mb-4 flex items-start gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
+                <div>
+                  <span className="font-semibold text-slate-700">
+                    {compliance.standardTitleTh}:
+                  </span>{" "}
+                  {compliance.referenceNote}
+                </div>
+              </div>
+
+              {/* Responsive Compliance Table */}
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full min-w-[460px] text-left text-sm">
+                  <thead className="bg-slate-50 text-xs font-semibold text-slate-600">
+                    <tr>
+                      <th className="px-3.5 py-2.5">พารามิเตอร์</th>
+                      <th className="px-3.5 py-2.5 text-right">ค่าที่วัดได้</th>
+                      <th className="px-3.5 py-2.5 text-right">เกณฑ์กำหนด</th>
+                      <th className="px-3.5 py-2.5 text-center">สถานะ</th>
+                      <th className="px-3.5 py-2.5">หมายเหตุ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {compliance.parameters.map((item) => (
+                      <tr
+                        key={item.key}
+                        className={item.passed ? "" : "bg-rose-50/40"}
+                      >
+                        <td className="px-3.5 py-2.5 font-semibold text-slate-800">
+                          {item.label}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-mono text-slate-900 tabular-nums">
+                          {Number.isFinite(item.measuredValue)
+                            ? `${item.measuredValue}${
+                                item.unit === "-" ? "" : ` ${item.unit}`
+                              }`
+                            : "—"}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-mono text-xs text-slate-600">
+                          {item.ruleText}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-center">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              item.passed
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-rose-100 text-rose-800"
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td className="px-3.5 py-2.5 text-xs text-slate-600">
+                          {item.reason}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* AI Soft-Sensor V1 Placeholder */}
+            <section className="rounded-2xl border border-dashed border-cyan-300 bg-cyan-50/40 p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-cyan-700 shadow-sm ring-1 ring-cyan-200">
+                    <Cpu className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 sm:text-base">
+                      AI Soft-Sensor &amp; Live TreeSHAP ({softSensorPlaceholder.targetName})
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      {softSensorPlaceholder.message}
+                    </p>
+                  </div>
+                </div>
+                <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-cyan-800 ring-1 ring-cyan-200">
+                  TASK-002 Placeholder
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
+                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
+                  <p className="text-slate-500">Engine</p>
+                  <p className="mt-0.5 font-mono font-semibold text-slate-800">
+                    Pure TS JSON
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
+                  <p className="text-slate-500">Model Budget</p>
+                  <p className="mt-0.5 font-mono font-semibold text-slate-800">
+                    &lt; {(V1_TREE_ENGINE_CONSTRAINTS.maxModelSizeBytes / 1_000_000).toFixed(1)} MB
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
+                  <p className="text-slate-500">Parity Tol.</p>
+                  <p className="mt-0.5 font-mono font-semibold text-slate-800">
+                    ≤ {V1_TREE_ENGINE_CONSTRAINTS.parityTolerance}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
+                  <p className="text-slate-500">ONNX Runtime</p>
+                  <p className="mt-0.5 font-mono font-semibold text-rose-700">
+                    Disabled (V1)
+                  </p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <footer className="mt-8 border-t border-slate-200/80 bg-white/70 py-5 text-center text-xs text-slate-500">
+        <div className="mx-auto max-w-7xl space-y-1 px-4 sm:px-6 lg:px-8">
+          <p>
+            AquaTwin AI (V1 Foundation — TASK-001) · Next.js App Router + TypeScript + Tailwind CSS (Vercel Free Tier Ready)
+          </p>
+          <p>
+            References: Metcalf &amp; Eddy (5th Ed.) · Ministry of Industry Notification B.E. 2560 · Industrial Estate Benchmark Criteria
+          </p>
+        </div>
+      </footer>
+    </div>
+  );
+}

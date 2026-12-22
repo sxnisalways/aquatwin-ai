@@ -1,0 +1,22 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.js
+
+# Next.js build output
+/.next/
+/out/
+
+# Production / caches
+/build
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment variables
+.env*.local
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+npm-debug.log*
