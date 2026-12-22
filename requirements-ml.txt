@@ -1,0 +1,7 @@
+# Python ML & Simulator dependencies for AquaTwin AI TASK-002 Smoke Test
+# Installed inside local .venv (ignored by Git). No onnxruntime / onnxruntime-web.
+bsm2-python==0.0.18
+xgboost==3.5.0
+scikit-learn==1.10.0
+pandas==3.1.2
+numpy==2.5.5

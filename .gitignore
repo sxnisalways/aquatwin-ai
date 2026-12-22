@@ -20,3 +20,9 @@ next-env.d.ts
 .DS_Store
 Thumbs.db
 npm-debug.log*
+
+# Python / ML smoke test
+.venv/
+__pycache__/
+*.pyc
+*.pyo
