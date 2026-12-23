@@ -1,20 +1,40 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="AquaTwin AI">
   <defs>
-    <linearGradient id="aquaGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0284c7" />
-      <stop offset="100%" stop-color="#0d9488" />
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B192C" />
+      <stop offset="100%" stop-color="#0F2942" />
     </linearGradient>
+    <linearGradient id="dropGrad" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#22D3EE" />
+      <stop offset="55%" stop-color="#06B6D4" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <linearGradient id="innerGlow" x1="0.3" y1="0.1" x2="0.7" y2="0.9">
+      <stop offset="0%" stop-color="#A5F3FC" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#0E7490" stop-opacity="0.25" />
+    </linearGradient>
+    <clipPath id="dropClip">
+      <path d="M32 10C32 10 16 29.5 16 40.2C16 49 23.16 55 32 55C40.84 55 48 49 48 40.2C48 29.5 32 10 32 10Z" />
+    </clipPath>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#aquaGrad)" />
+  <rect width="64" height="64" rx="15" fill="url(#bgGrad)" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="13.5" fill="none" stroke="#22D3EE" stroke-opacity="0.28" stroke-width="1" />
   <path
-    d="M32 14C32 14 18 30.2 18 39.5C18 47.232 24.268 53.5 32 53.5C39.732 53.5 46 47.232 46 39.5C46 30.2 32 14 32 14Z"
-    fill="#ffffff"
-  />
-  <path
-    d="M25.5 40.5C25.5 44.09 28.41 47 32 47"
+    d="M32 10C32 10 16 29.5 16 40.2C16 49 23.16 55 32 55C40.84 55 48 49 48 40.2C48 29.5 32 10 32 10Z"
     fill="none"
-    stroke="#0284c7"
-    stroke-width="3"
-    stroke-linecap="round"
+    stroke="url(#dropGrad)"
+    stroke-width="2.6"
+    stroke-linejoin="round"
   />
+  <g clip-path="url(#dropClip)">
+    <path d="M32 23.5C32 23.5 24.5 32.8 24.5 38.2C24.5 42.4 27.9 45.6 32 45.6C36.1 45.6 39.5 42.4 39.5 38.2C39.5 32.8 32 23.5 32 23.5Z" fill="url(#innerGlow)" />
+    <path d="M13 38.5C19 34 25 34 31 38.5C37 43 43 43 51 37.5" fill="none" stroke="url(#dropGrad)" stroke-width="2.1" stroke-linecap="round" />
+    <path d="M13 44.5C19.5 40 25.5 40.5 31.5 44.8C37.5 49 43.5 49 51 43.5" fill="none" stroke="#34D399" stroke-opacity="0.85" stroke-width="1.6" stroke-linecap="round" />
+    <path d="M23.5 24.5L23.5 30.5L20.5 33.5" fill="none" stroke="#22D3EE" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="23.5" cy="24" r="1.6" fill="#67E8F9" />
+    <path d="M40.5 24.5L40.5 30.5L43.5 33.5" fill="none" stroke="#2DD4BF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="40.5" cy="24" r="1.6" fill="#5EEAD4" />
+    <circle cx="26" cy="40.5" r="1.4" fill="#A5F3FC" />
+    <circle cx="38" cy="45.2" r="1.4" fill="#6EE7B7" />
+  </g>
 </svg>

@@ -10,6 +10,7 @@ import {
   FlaskConical,
   Gauge,
   Info,
+  Printer,
   RotateCcw,
   Scale,
   ShieldCheck,
@@ -35,11 +36,16 @@ import {
   loadCompiledModelFromUrl,
   predictAndExplainSoftSensor,
 } from "@/lib/ml/treeEngine";
+import {
+  OptimizerTargetLimit,
+  optimizeAerationSetpoint,
+} from "@/lib/ml/aerationOptimizer";
 import Bsm2ScenarioChart, {
   Bsm2ScenarioPoint,
   Bsm2ScenariosPayload,
   ScenarioId,
 } from "@/components/Bsm2ScenarioChart";
+import AerationOptimizerCard from "@/components/AerationOptimizerCard";
 
 type NumericFieldConfig<T> = {
   key: keyof T;
@@ -417,6 +423,31 @@ export default function HomePage() {
     [softSensorResult.shapContributions]
   );
 
+  const [optimizerTargetLimit, setOptimizerTargetLimit] =
+    useState<OptimizerTargetLimit>(20);
+
+  const optimizationResult = useMemo(() => {
+    if (!compiledModel) return null;
+    return optimizeAerationSetpoint(
+      compiledModel,
+      mlFeatures,
+      optimizerTargetLimit
+    );
+  }, [compiledModel, mlFeatures, optimizerTargetLimit]);
+
+  const handleApplyOptimalDo = (optimalDoMgL: number) => {
+    setMlFeatures((prev) => ({
+      ...prev,
+      DO_mgL: Number(optimalDoMgL.toFixed(2)),
+    }));
+  };
+
+  const handlePrintReport = () => {
+    if (typeof window !== "undefined") {
+      window.print();
+    }
+  };
+
   const handleMlFeatureChange = (key: string, rawValue: string) => {
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
@@ -458,15 +489,16 @@ export default function HomePage() {
     setDesignInput(DEFAULT_ACTIVATED_SLUDGE_INPUT);
     setEffluent(DEFAULT_EFFLUENT_MEASUREMENT);
     setRegulationMode("factory_2560");
+    setOptimizerTargetLimit(20);
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-cyan-50/60 via-slate-50 to-slate-100">
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+      {/* Header (hidden during print) */}
+      <header className="no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-600 to-teal-600 text-white shadow-sm">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#0B192C] to-cyan-700 text-cyan-300 shadow-sm">
               <Droplets className="h-5 w-5" />
             </div>
             <div>
@@ -475,19 +507,25 @@ export default function HomePage() {
                   AquaTwin AI
                 </h1>
                 <span className="rounded-full bg-cyan-100 px-2.5 py-0.5 text-xs font-semibold text-cyan-800">
-                  V1 Foundation
+                  V1–V3 Digital Twin
                 </span>
               </div>
               <p className="text-xs text-slate-600 sm:text-sm">
-                Activated Sludge Sizing · Thai Effluent Standard B.E. 2560 · Pure TS Soft-Sensor Interface
+                Activated Sludge Sizing · Thai Law B.E. 2560 · IWA BSM2 &amp; TreeSHAP · AI Aeration Optimizer
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 sm:inline-flex">
-              Pure TS Engine · No ONNX
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="print-report-btn"
+              onClick={handlePrintReport}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B192C] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 active:scale-[0.98]"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Export / Print Report (PDF)
+            </button>
             <button
               type="button"
               onClick={handleResetAll}
@@ -500,7 +538,7 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+      <main className="no-print mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
         {/* Data Transparency Banner (Mandatory Guardrail) */}
         <section
           aria-label="Data Transparency Banner"
@@ -1344,20 +1382,189 @@ export default function HomePage() {
                 </div>
               )}
             </section>
+
+            {/* V3: AI Aeration Optimizer (Pure SVG Dual-Axis Pareto Trade-off) */}
+            {optimizationResult && (
+              <AerationOptimizerCard
+                result={optimizationResult}
+                targetLimit={optimizerTargetLimit}
+                onChangeTargetLimit={setOptimizerTargetLimit}
+                onApplyOptimalDo={handleApplyOptimalDo}
+              />
+            )}
           </div>
         </div>
       </main>
 
-      <footer className="mt-8 border-t border-slate-200/80 bg-white/70 py-5 text-center text-xs text-slate-500">
+      <footer className="no-print mt-8 border-t border-slate-200/80 bg-white/70 py-5 text-center text-xs text-slate-500">
         <div className="mx-auto max-w-7xl space-y-1 px-4 sm:px-6 lg:px-8">
           <p>
-            AquaTwin AI (V2 — TASK-004: IWA BSM2 Digital Twin + Pure TS Exact TreeSHAP) · Next.js App Router + TypeScript + Tailwind CSS (Vercel Free Tier Ready)
+            AquaTwin AI (V1–V3 — TASK-005: Sizing, Thai Law B.E. 2560, IWA BSM2, Exact TreeSHAP &amp; AI Aeration Optimizer) · Vercel Free Tier Ready
           </p>
           <p>
-            References: Metcalf &amp; Eddy (5th Ed.) · Ministry of Industry Notification B.E. 2560 · IWA BSM2 (bsm2-python 0.0.18) · Lundberg et al. (2020) TreeSHAP
+            References: Metcalf &amp; Eddy (5th Ed.) · Ministry of Industry B.E. 2560 · IWA BSM2 (bsm2-python 0.0.18) · Lundberg et al. (2020) TreeSHAP · APHA/Benson &amp; Krause DO Saturation
           </p>
         </div>
       </footer>
+
+      {/* Dedicated 1-Page Executive Engineering Report (visible ONLY when printing / exporting PDF) */}
+      <article
+        aria-label="Printable Executive Engineering Report"
+        data-testid="printable-report"
+        className="print-only mx-auto max-w-4xl space-y-4 bg-white p-2 text-slate-900"
+      >
+        <div className="flex items-start justify-between border-b-2 border-[#0B192C] pb-3">
+          <div>
+            <h1 className="text-xl font-extrabold tracking-tight text-[#0B192C]">
+              AquaTwin AI — Executive Wastewater Engineering Summary
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-600">
+              V1–V3 Physics-Informed Digital Twin · 1-Page Technical Report (Portfolio Benchmark)
+            </p>
+          </div>
+          <div className="text-right font-mono text-[10px] text-slate-600">
+            <p>Mode: {compliance.standardTitleTh}</p>
+            <p>Simulator: bsm2-python 0.0.18</p>
+          </div>
+        </div>
+
+        {/* Section A: Activated Sludge Sizing Summary */}
+        <section className="print-card">
+          <h2 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-[#0B192C]">
+            1. Activated Sludge Sizing (Metcalf &amp; Eddy 5th Ed. — Steady-State)
+          </h2>
+          {sizingOutcome.result ? (
+            <table className="w-full border-collapse border border-slate-300 text-[11px]">
+              <thead className="bg-slate-100">
+                <tr>
+                  <th className="border border-slate-300 px-2 py-1 text-left">Parameter</th>
+                  <th className="border border-slate-300 px-2 py-1 text-right">Value</th>
+                  <th className="border border-slate-300 px-2 py-1 text-left">Parameter</th>
+                  <th className="border border-slate-300 px-2 py-1 text-right">Value</th>
+                </tr>
+              </thead>
+              <tbody className="font-mono tabular-nums">
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Flowrate (Q)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right">{formatNumber(designInput.flowM3PerDay, 0)} m³/d</td>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Aeration Volume (V)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right font-bold">{formatNumber(sizingOutcome.result.aerationVolumeM3, 1)} m³</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Influent / Target BOD₅</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right">{formatNumber(designInput.influentBodMgL, 1)} / {formatNumber(designInput.effluentBodMgL, 1)} mg/L</td>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">HRT / SRT (θc)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right">{formatNumber(sizingOutcome.result.hrtHours, 2)} h / {formatNumber(designInput.srtDays, 1)} d</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">F/M Ratio (MLVSS)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right">{formatNumber(sizingOutcome.result.fmRatio, 3)} d⁻¹</td>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Volumetric Loading (OLR)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right">{formatNumber(sizingOutcome.result.volumetricLoadingKgBodPerM3Day, 3)} kg/(m³·d)</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">RAS Ratio / Flow (Q_r)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right">{formatNumber(sizingOutcome.result.rasRecycleRatio, 3)} / {formatNumber(sizingOutcome.result.rasFlowM3PerDay, 0)} m³/d</td>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">O₂ Demand (R_o)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right">{formatNumber(sizingOutcome.result.oxygenDemandKgPerDay, 1)} kg O₂/d</td>
+                </tr>
+              </tbody>
+            </table>
+          ) : (
+            <p className="text-xs text-rose-700">{sizingOutcome.error}</p>
+          )}
+        </section>
+
+        {/* Section B: Thai Law Compliance Summary */}
+        <section className="print-card">
+          <h2 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-[#0B192C]">
+            2. Thai Effluent Compliance — {compliance.standardTitleTh} ({compliance.overallStatus}: {compliance.passedCount}/{compliance.totalCount})
+          </h2>
+          <table className="w-full border-collapse border border-slate-300 text-[10.5px]">
+            <thead className="bg-slate-100">
+              <tr>
+                <th className="border border-slate-300 px-2 py-1 text-left">Parameter</th>
+                <th className="border border-slate-300 px-2 py-1 text-right">Measured</th>
+                <th className="border border-slate-300 px-2 py-1 text-right">Standard Limit</th>
+                <th className="border border-slate-300 px-2 py-1 text-center">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {compliance.parameters.map((p) => (
+                <tr key={p.key}>
+                  <td className="border border-slate-300 px-2 py-0.5 font-semibold">{p.label}</td>
+                  <td className="border border-slate-300 px-2 py-0.5 text-right font-mono">{p.measuredValue}{p.unit === "-" ? "" : ` ${p.unit}`}</td>
+                  <td className="border border-slate-300 px-2 py-0.5 text-right font-mono">{p.ruleText}</td>
+                  <td className={`border border-slate-300 px-2 py-0.5 text-center font-bold ${p.passed ? "text-emerald-700" : "text-rose-700"}`}>{p.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
+        {/* Section C: IWA BSM2 Soft-Sensor + Top TreeSHAP Drivers */}
+        <section className="print-card">
+          <h2 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-[#0B192C]">
+            3. IWA BSM2 AI Soft-Sensor &amp; Top Exact TreeSHAP Drivers
+          </h2>
+          <div className="mb-1.5 grid grid-cols-4 gap-2 rounded border border-slate-300 bg-slate-50 p-2 font-mono text-[10.5px]">
+            <div>Pred BOD₅: <strong>{formatNumber(softSensorResult.predictedValueMgL ?? 0, 2)} mg/L</strong></div>
+            <div>Base E[f(x)]: <strong>{formatNumber(softSensorResult.baseValueMgL ?? 0, 2)} mg/L</strong></div>
+            <div>Model R²: <strong>{compiledModel ? formatNumber(compiledModel.raw.metrics.r2, 3) : "—"}</strong></div>
+            <div>MAE: <strong>{compiledModel ? `${formatNumber(compiledModel.raw.metrics.mae, 2)} mg/L` : "—"}</strong></div>
+          </div>
+          <table className="w-full border-collapse border border-slate-300 text-[10.5px]">
+            <thead className="bg-slate-100">
+              <tr>
+                <th className="border border-slate-300 px-2 py-0.5 text-left">Feature (Top 5)</th>
+                <th className="border border-slate-300 px-2 py-0.5 text-right">Input Value</th>
+                <th className="border border-slate-300 px-2 py-0.5 text-right">SHAP Contribution (mg/L)</th>
+              </tr>
+            </thead>
+            <tbody className="font-mono tabular-nums">
+              {softSensorResult.shapContributions.slice(0, 5).map((item) => (
+                <tr key={item.featureName}>
+                  <td className="border border-slate-300 px-2 py-0.5 font-sans font-medium">{SOFT_SENSOR_FIELD_MAP[item.featureName]?.label ?? item.featureName}</td>
+                  <td className="border border-slate-300 px-2 py-0.5 text-right">{item.featureValue ?? "—"} {SOFT_SENSOR_FIELD_MAP[item.featureName]?.unit ?? ""}</td>
+                  <td className={`border border-slate-300 px-2 py-0.5 text-right font-bold ${item.shapValue >= 0 ? "text-rose-700" : "text-teal-700"}`}>
+                    {item.shapValue >= 0 ? "+" : ""}{formatNumber(item.shapValue, 3)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
+        {/* Section D: AI Aeration Optimizer Summary */}
+        {optimizationResult && (
+          <section className="print-card">
+            <h2 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-[#0B192C]">
+              4. AI Aeration Optimizer Recommendation (Target BOD ≤ {optimizationResult.targetBodLimitMgL} mg/L, DO ≥ 0.5 mg/L)
+            </h2>
+            <table className="w-full border-collapse border border-slate-300 text-[10.5px] font-mono tabular-nums">
+              <tbody>
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Current DO → Optimal DO*</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right font-bold">{optimizationResult.currentPoint.doMgL.toFixed(2)} → {optimizationResult.optimalPoint.doMgL.toFixed(2)} mg/L</td>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Predicted BOD*</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right font-bold">{optimizationResult.optimalPoint.predictedBodMgL.toFixed(2)} mg/L</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Energy Savings vs DO=4.0</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right font-bold text-emerald-700">{optimizationResult.savingsVsBaseline4MgL.pctEnergySaved.toFixed(1)}% ({formatNumber(optimizationResult.savingsVsBaseline4MgL.energyKwhPerDay, 0)} kWh/d)</td>
+                  <td className="border border-slate-300 px-2 py-1 font-sans">Cost Savings (4.18 THB/kWh)</td>
+                  <td className="border border-slate-300 px-2 py-1 text-right font-bold text-emerald-700">~{formatNumber(optimizationResult.savingsVsBaseline4MgL.monthlyCostThb, 0)} THB/mo (~{formatNumber(optimizationResult.savingsVsBaseline4MgL.yearlyCostThb, 0)} THB/yr)</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+        )}
+
+        {/* Section E: Data Transparency & Disclaimer Footer */}
+        <footer className="print-card border-t border-slate-300 pt-2 text-[9.5px] leading-snug text-slate-600">
+          <strong>Data Transparency &amp; Engineering Disclaimer:</strong> All ML predictions, 14-day trajectories, and optimizer curves originate from the open-loop <strong>IWA BSM2 simulator (bsm2-python 0.0.18, data_source: iwa_bsm2_python_simulation)</strong>, steady-state Metcalf &amp; Eddy (5th Ed.) equations, and illustrative benchmark assumptions (fine-bubble AE = 1.0 kg O₂/kWh, PEA/MEA tariff = 4.18 THB/kWh). <strong>This report does NOT contain or represent data from any real industrial factory in Thailand.</strong> Verify all design parameters against official permits and site measurements before regulatory submission.
+        </footer>
+      </article>
     </div>
   );
 }

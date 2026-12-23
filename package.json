@@ -10,7 +10,8 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "verify:math": "node scripts/verify_v1_math.mjs",
-    "verify:ml": "node scripts/verify_tree_parity.mjs"
+    "verify:ml": "node scripts/verify_tree_parity.mjs",
+    "verify:optimizer": "node scripts/verify_optimizer.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
