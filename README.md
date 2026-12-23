@@ -12,18 +12,19 @@ Water-side Environmental Engineering portfolio web application built with **Next
 - **Thai Effluent Standard Compliance Checker** (`src/lib/regulations/thaiLaw2560.ts`)
   - **Mode 1 (`factory_2560`):** Ministry of Industry Notification B.E. 2560 (`BOD <= 20`, `COD <= 120`, `TSS <= 50`, `TKN <= 100`, `Oil & Grease <= 5 mg/L`, `pH 5.5–9.0`, `Temp <= 40°C`).
   - **Mode 2 (`industrial_estate`):** Industrial Estate Central WWTP pretreatment acceptance benchmark (verify against each estate's official permit before regulatory filing).
-- **Pure TypeScript Tree Engine + TreeSHAP Interface** (`src/lib/ml/treeEngine.ts`)
-  - TypeScript contract for JSON-exported XGBoost/LightGBM ensembles (`< 1.5 MB`, `<= 1e-4` Python parity tolerance, `< 1 ms` latency).
-  - Placeholder awaiting Colab Smoke Test artifacts in **TASK-002**.
+- **Pure TypeScript Tree Engine + Exact TreeSHAP Soft-Sensor** (`src/lib/ml/treeEngine.ts`)
+  - Zero-dependency client-side XGBoost evaluator and Exact Path-Dependent TreeSHAP explainer (Lundberg et al., 2020) reading `public/models/model.json` (`0.204 MB`, `synthetic_80k_smoke_benchmark`).
+  - Verified against Python `pred_contribs=True` in `scripts/parity_test.json` (`<= 1e-4` parity tolerance, `< 1.0 ms` average single-row latency).
   - **Strictly NO `onnxruntime-web` in V1.**
 - **Responsive UI** (`src/app/page.tsx`)
-  - Touch-friendly layout for iPad and Desktop with real-time recalculation, regulation mode toggle, preset test cases, and mandatory Data Transparency Banner.
+  - Touch-friendly layout for iPad and Desktop with real-time recalculation, regulation mode toggle, preset test cases, live AI Soft-Sensor & TreeSHAP diverging bar chart, and mandatory Data Transparency notices.
 
 ## Scripts
 
 ```bash
 npm install
 npm run verify:math   # Runs 3 verification test cases (PASS, BOD/COD FAIL, pH/Temp FAIL)
+npm run verify:ml     # Verifies Pure TS TreeSHAP parity (5 rows) & latency (1,000 calls)
 npm run typecheck     # TypeScript strict check
 npm run build         # Production build (Vercel Free Tier compatible)
 npm run dev           # Local development server
@@ -36,12 +37,20 @@ aquatwin-ai/
 ├── next.config.mjs
 ├── package.json
 ├── postcss.config.mjs
+├── public/
+│   └── models/
+│       └── model.json
 ├── README.md
+├── requirements-ml.txt
 ├── scripts/
+│   ├── parity_test.json
+│   ├── run_smoke_test.py
+│   ├── verify_tree_parity.mjs
 │   └── verify_v1_math.mjs
 ├── src/
 │   ├── app/
 │   │   ├── globals.css
+│   │   ├── icon.svg
 │   │   ├── layout.tsx
 │   │   └── page.tsx
 │   └── lib/

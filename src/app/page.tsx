@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -28,8 +28,12 @@ import {
   evaluateThaiLawCompliance,
 } from "@/lib/regulations/thaiLaw2560";
 import {
+  CompiledTreeEnsemble,
+  SoftSensorFeatureVector,
   V1_TREE_ENGINE_CONSTRAINTS,
   createPlaceholderSoftSensorResult,
+  loadCompiledModelFromUrl,
+  predictAndExplainSoftSensor,
 } from "@/lib/ml/treeEngine";
 
 type NumericFieldConfig<T> = {
@@ -189,6 +193,71 @@ const EFFLUENT_PRESETS: {
   },
 ];
 
+type SoftSensorFieldConfig = {
+  key: string;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultValue: number;
+};
+
+const SOFT_SENSOR_FIELDS: SoftSensorFieldConfig[] = [
+  { key: "Influent_BOD_mgL", label: "Influent BOD₅", unit: "mg/L", min: 80, max: 520, step: 5, defaultValue: 240 },
+  { key: "Influent_COD_mgL", label: "Influent COD", unit: "mg/L", min: 180, max: 1200, step: 10, defaultValue: 500 },
+  { key: "Influent_TSS_mgL", label: "Influent TSS", unit: "mg/L", min: 60, max: 600, step: 5, defaultValue: 210 },
+  { key: "Influent_TKN_mgL", label: "Influent TKN", unit: "mg/L", min: 12, max: 95, step: 1, defaultValue: 42 },
+  { key: "Flow_m3d", label: "Flowrate (Q)", unit: "m³/d", min: 900, max: 5200, step: 50, defaultValue: 2500 },
+  { key: "MLSS_mgL", label: "MLSS", unit: "mg/L", min: 1500, max: 5000, step: 50, defaultValue: 3000 },
+  { key: "DO_mgL", label: "DO (Aeration)", unit: "mg/L", min: 0.3, max: 5.0, step: 0.1, defaultValue: 2.0 },
+  { key: "Temp_C", label: "Temperature", unit: "°C", min: 18, max: 41, step: 0.5, defaultValue: 29.0 },
+];
+
+const SOFT_SENSOR_FIELD_MAP: Record<string, SoftSensorFieldConfig> =
+  Object.fromEntries(SOFT_SENSOR_FIELDS.map((f) => [f.key, f]));
+
+const DEFAULT_SOFT_SENSOR_FEATURES: Record<string, number> = Object.fromEntries(
+  SOFT_SENSOR_FIELDS.map((f) => [f.key, f.defaultValue])
+);
+
+const SOFT_SENSOR_PRESETS: {
+  id: string;
+  label: string;
+  values: Record<string, number>;
+}[] = [
+  {
+    id: "normal",
+    label: "โหลดปกติ",
+    values: {
+      Influent_BOD_mgL: 240,
+      Influent_COD_mgL: 500,
+      Influent_TSS_mgL: 210,
+      Influent_TKN_mgL: 42,
+      Flow_m3d: 2500,
+      MLSS_mgL: 3000,
+      DO_mgL: 2.0,
+      Temp_C: 29.0,
+    },
+  },
+  {
+    id: "shock_low_do",
+    label: "โหลดสูง + DO ต่ำ",
+    values: {
+      Influent_BOD_mgL: 420,
+      Influent_COD_mgL: 980,
+      Influent_TSS_mgL: 460,
+      Influent_TKN_mgL: 78,
+      Flow_m3d: 4400,
+      MLSS_mgL: 2000,
+      DO_mgL: 0.5,
+      Temp_C: 35.0,
+    },
+  },
+];
+
+const THAI_LAW_2560_BOD_LIMIT_MGL = 20;
+
 function formatNumber(value: number, digits = 2): string {
   if (!Number.isFinite(value)) return "—";
   return value.toLocaleString("en-US", {
@@ -206,6 +275,35 @@ export default function HomePage() {
   );
   const [regulationMode, setRegulationMode] =
     useState<RegulationMode>("factory_2560");
+  const [mlFeatures, setMlFeatures] = useState<Record<string, number>>(
+    DEFAULT_SOFT_SENSOR_FEATURES
+  );
+  const [compiledModel, setCompiledModel] =
+    useState<CompiledTreeEnsemble | null>(null);
+  const [modelLoading, setModelLoading] = useState<boolean>(true);
+  const [modelError, setModelError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setModelLoading(true);
+    setModelError(null);
+    loadCompiledModelFromUrl("/models/model.json")
+      .then((ensemble) => {
+        if (!active) return;
+        setCompiledModel(ensemble);
+        setModelLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setModelError(
+          err instanceof Error ? err.message : "Failed to load model.json."
+        );
+        setModelLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const sizingOutcome = useMemo(() => {
     try {
@@ -226,10 +324,40 @@ export default function HomePage() {
     [effluent, regulationMode]
   );
 
-  const softSensorPlaceholder = useMemo(
-    () => createPlaceholderSoftSensorResult(),
-    []
+  const softSensorResult = useMemo(() => {
+    if (!compiledModel) {
+      return createPlaceholderSoftSensorResult();
+    }
+    const vector: SoftSensorFeatureVector = {};
+    for (const field of SOFT_SENSOR_FIELDS) {
+      const val = mlFeatures[field.key];
+      vector[field.key] = Number.isFinite(val) ? val : null;
+    }
+    return predictAndExplainSoftSensor(compiledModel, vector);
+  }, [compiledModel, mlFeatures]);
+
+  const maxAbsShap = useMemo(() => {
+    if (softSensorResult.shapContributions.length === 0) return 1;
+    const peak = Math.max(
+      ...softSensorResult.shapContributions.map((c) => Math.abs(c.shapValue))
+    );
+    return peak > 1e-6 ? peak : 1;
+  }, [softSensorResult.shapContributions]);
+
+  const shapSum = useMemo(
+    () =>
+      softSensorResult.shapContributions.reduce(
+        (acc, c) => acc + c.shapValue,
+        0
+      ),
+    [softSensorResult.shapContributions]
   );
+
+  const handleMlFeatureChange = (key: string, rawValue: string) => {
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) return;
+    setMlFeatures((prev) => ({ ...prev, [key]: parsed }));
+  };
 
   const handleDesignChange = (
     key: keyof ActivatedSludgeInput,
@@ -770,53 +898,370 @@ export default function HomePage() {
               </div>
             </section>
 
-            {/* AI Soft-Sensor V1 Placeholder */}
-            <section className="rounded-2xl border border-dashed border-cyan-300 bg-cyan-50/40 p-5">
+            {/* Live AI Soft-Sensor & Exact TreeSHAP Panel (TASK-003) */}
+            <section
+              aria-label="AI Soft-Sensor and TreeSHAP"
+              className="rounded-2xl border border-cyan-200 bg-white p-5 shadow-sm sm:p-6"
+            >
+              {/* Header */}
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-cyan-700 shadow-sm ring-1 ring-cyan-200">
-                    <Cpu className="h-4 w-4" />
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-50 text-cyan-700 ring-1 ring-cyan-200">
+                    <Cpu className="h-4.5 w-4.5" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-bold text-slate-900 sm:text-base">
-                      AI Soft-Sensor &amp; Live TreeSHAP ({softSensorPlaceholder.targetName})
+                    <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                      AI Soft-Sensor &amp; Live TreeSHAP ({softSensorResult.targetName})
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      {softSensorPlaceholder.message}
+                      ทำนายค่า Effluent BOD₅ และอธิบายอิทธิพลรายตัวแปรแบบ Exact Path-Dependent TreeSHAP ในเบราว์เซอร์ (Pure TypeScript, ไม่ใช้ onnxruntime-web)
                     </p>
                   </div>
                 </div>
-                <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-cyan-800 ring-1 ring-cyan-200">
-                  TASK-002 Placeholder
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ${
+                      modelError
+                        ? "bg-rose-50 text-rose-800 ring-rose-200"
+                        : compiledModel
+                          ? "bg-emerald-50 text-emerald-800 ring-emerald-200"
+                          : "bg-cyan-50 text-cyan-800 ring-cyan-200"
+                    }`}
+                  >
+                    {modelError
+                      ? "Load Error"
+                      : compiledModel
+                        ? `Live · ${compiledModel.treeCount} Trees`
+                        : "Loading Model..."}
+                  </span>
+                </div>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
-                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
-                  <p className="text-slate-500">Engine</p>
-                  <p className="mt-0.5 font-mono font-semibold text-slate-800">
-                    Pure TS JSON
-                  </p>
-                </div>
-                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
-                  <p className="text-slate-500">Model Budget</p>
-                  <p className="mt-0.5 font-mono font-semibold text-slate-800">
-                    &lt; {(V1_TREE_ENGINE_CONSTRAINTS.maxModelSizeBytes / 1_000_000).toFixed(1)} MB
-                  </p>
-                </div>
-                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
-                  <p className="text-slate-500">Parity Tol.</p>
-                  <p className="mt-0.5 font-mono font-semibold text-slate-800">
-                    ≤ {V1_TREE_ENGINE_CONSTRAINTS.parityTolerance}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-white/90 p-2.5 ring-1 ring-slate-200/80">
-                  <p className="text-slate-500">ONNX Runtime</p>
-                  <p className="mt-0.5 font-mono font-semibold text-rose-700">
-                    Disabled (V1)
-                  </p>
+              {/* Mandatory Data Transparency Notice */}
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <div>
+                  <span className="font-bold">Data Transparency Notice:</span>{" "}
+                  โมเดลนี้เทรนจาก{" "}
+                  <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px] font-semibold">
+                    synthetic_80k_smoke_benchmark
+                  </code>{" "}
+                  (ข้อมูล Benchmark/Simulator เพื่อทดสอบ Pipeline เท่านั้น —{" "}
+                  <strong>ไม่ใช่ข้อมูลโรงงานอุตสาหกรรมจริงในประเทศไทย</strong>)
                 </div>
               </div>
+
+              {/* Loading & Error States */}
+              {modelLoading && (
+                <div className="mt-4 flex items-center gap-2.5 rounded-xl bg-slate-50 px-4 py-6 text-sm text-slate-600">
+                  <Activity className="h-4 w-4 animate-spin text-cyan-600" />
+                  <span>กำลังโหลดและคอมไพล์โมเดล /models/model.json (0.204 MB)...</span>
+                </div>
+              )}
+
+              {modelError && (
+                <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-4 text-sm text-rose-800">
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <div>
+                    <p className="font-semibold">ไม่สามารถโหลดโมเดล AI Soft-Sensor ได้</p>
+                    <p className="mt-0.5 text-xs">{modelError}</p>
+                  </div>
+                </div>
+              )}
+
+              {!modelLoading && !modelError && compiledModel && softSensorResult.predictedValueMgL !== null && (
+                <div className="mt-4 space-y-5">
+                  {/* Live Prediction KPI Row */}
+                  {(() => {
+                    const predBod = softSensorResult.predictedValueMgL;
+                    const within2560 = predBod <= THAI_LAW_2560_BOD_LIMIT_MGL;
+                    const deltaFromLimit = predBod - THAI_LAW_2560_BOD_LIMIT_MGL;
+                    return (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div
+                          className={`rounded-xl border p-3.5 sm:col-span-1 ${
+                            within2560
+                              ? "border-emerald-200 bg-emerald-50/70"
+                              : "border-rose-200 bg-rose-50/70"
+                          }`}
+                        >
+                          <p className="text-xs font-medium text-slate-600">
+                            Predicted Effluent BOD₅
+                          </p>
+                          <div className="mt-1 flex items-baseline gap-1.5">
+                            <span
+                              data-testid="ai-predicted-bod"
+                              className={`font-mono text-2xl font-extrabold tabular-nums ${
+                                within2560 ? "text-emerald-800" : "text-rose-800"
+                              }`}
+                            >
+                              {formatNumber(predBod, 2)}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-600">
+                              mg/L
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold">
+                            {within2560 ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                                <span className="text-emerald-800">
+                                  ผ่าน พ.ศ. 2560 (≤ {THAI_LAW_2560_BOD_LIMIT_MGL} mg/L)
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <XCircle className="h-3.5 w-3.5 text-rose-600" />
+                                <span className="text-rose-800">
+                                  เกิน พ.ศ. 2560 (+{formatNumber(deltaFromLimit, 2)} mg/L)
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5 sm:col-span-2 sm:grid-cols-4">
+                          <div className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">Base Value E[f(x)]</p>
+                            <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 tabular-nums">
+                              {formatNumber(softSensorResult.baseValueMgL ?? 0, 2)}
+                            </p>
+                            <p className="text-[10px] text-slate-500">mg/L</p>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">Σ TreeSHAP</p>
+                            <p
+                              className={`mt-0.5 font-mono text-sm font-bold tabular-nums ${
+                                shapSum >= 0 ? "text-rose-700" : "text-teal-700"
+                              }`}
+                            >
+                              {shapSum >= 0 ? "+" : ""}
+                              {formatNumber(shapSum, 2)}
+                            </p>
+                            <p className="text-[10px] text-slate-500">mg/L shift</p>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">Inference Latency</p>
+                            <p className="mt-0.5 font-mono text-sm font-bold text-cyan-800 tabular-nums">
+                              {formatNumber(softSensorResult.inferenceLatencyMs ?? 0, 2)}
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              ms (limit &lt; {V1_TREE_ENGINE_CONSTRAINTS.targetLatencyMs.toFixed(1)})
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200/80">
+                            <p className="text-[11px] text-slate-500">Test Metrics (Smoke)</p>
+                            <p className="mt-0.5 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                              R² {formatNumber(compiledModel.raw.metrics.r2, 3)}
+                            </p>
+                            <p className="text-[10px] text-slate-500 tabular-nums">
+                              MAE {formatNumber(compiledModel.raw.metrics.mae, 2)} mg/L
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Presets & Reset */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      {SOFT_SENSOR_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setMlFeatures({ ...preset.values })}
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-cyan-300 hover:bg-cyan-50 hover:text-cyan-900"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMlFeatures({ ...DEFAULT_SOFT_SENSOR_FEATURES })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      รีเซ็ตค่า
+                    </button>
+                  </div>
+
+                  {/* 8-Feature Sliders & Inputs */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {SOFT_SENSOR_FIELDS.map((field) => {
+                      const val = mlFeatures[field.key] ?? field.defaultValue;
+                      return (
+                        <div
+                          key={field.key}
+                          className="rounded-xl border border-slate-200/90 bg-slate-50/60 px-3 py-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor={`ml-num-${field.key}`}
+                              className="text-xs font-semibold text-slate-700"
+                            >
+                              {field.label}
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <input
+                                id={`ml-num-${field.key}`}
+                                type="number"
+                                min={field.min}
+                                max={field.max}
+                                step={field.step}
+                                value={val}
+                                onChange={(e) =>
+                                  handleMlFeatureChange(field.key, e.target.value)
+                                }
+                                className="w-20 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-cyan-500 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                              />
+                              <span className="w-11 text-[11px] font-medium text-slate-500">
+                                {field.unit}
+                              </span>
+                            </div>
+                          </div>
+                          <input
+                            id={`ml-slider-${field.key}`}
+                            aria-label={`${field.label} slider`}
+                            type="range"
+                            min={field.min}
+                            max={field.max}
+                            step={field.step}
+                            value={val}
+                            onChange={(e) =>
+                              handleMlFeatureChange(field.key, e.target.value)
+                            }
+                            className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-cyan-600"
+                          />
+                          <div className="mt-0.5 flex justify-between font-mono text-[10px] text-slate-400">
+                            <span>{field.min}</span>
+                            <span>{field.max}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Diverging Horizontal TreeSHAP Bar Chart (Pure Tailwind) */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-900 sm:text-sm">
+                          Exact TreeSHAP Feature Contributions (เรียงตามขนาดอิทธิพล)
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          เส้นกลางคือค่าฐาน E[f(x)] ={" "}
+                          <span className="font-mono font-semibold text-slate-700">
+                            {formatNumber(softSensorResult.baseValueMgL ?? 0, 2)} mg/L
+                          </span>{" "}
+                          · ซ้าย (เขียว) = ลดค่า BOD₅ · ขวา (แดง) = เพิ่มค่า BOD₅
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 text-[11px] font-medium">
+                        <span className="inline-flex items-center gap-1 text-teal-700">
+                          <span className="h-2.5 w-2.5 rounded-sm bg-teal-500" />
+                          ลด BOD₅
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-rose-700">
+                          <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
+                          เพิ่ม BOD₅
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {softSensorResult.shapContributions.map((item) => {
+                        const fieldMeta = SOFT_SENSOR_FIELD_MAP[item.featureName];
+                        const ratioPct = Math.min(
+                          100,
+                          (Math.abs(item.shapValue) / maxAbsShap) * 100
+                        );
+                        const isPos = item.shapValue >= 0;
+                        return (
+                          <div
+                            key={item.featureName}
+                            data-testid={`shap-row-${item.featureName}`}
+                            className="grid grid-cols-[125px_1fr_72px] items-center gap-2 text-xs sm:grid-cols-[165px_1fr_82px]"
+                          >
+                            <div className="truncate">
+                              <span className="font-semibold text-slate-800">
+                                {fieldMeta?.label ?? item.featureName}
+                              </span>
+                              <span className="ml-1 font-mono text-[10px] text-slate-500">
+                                ({item.featureValue ?? "NaN"})
+                              </span>
+                            </div>
+
+                            {/* Diverging Bar Track */}
+                            <div className="relative grid h-5 grid-cols-2 items-center rounded bg-white ring-1 ring-slate-200/80">
+                              <div className="flex h-full justify-end pr-0">
+                                {!isPos && (
+                                  <div
+                                    className="h-full rounded-l bg-teal-500 transition-all duration-150"
+                                    style={{ width: `${ratioPct}%` }}
+                                  />
+                                )}
+                              </div>
+                              <div className="flex h-full justify-start border-l border-slate-400 pl-0">
+                                {isPos && (
+                                  <div
+                                    className="h-full rounded-r bg-rose-500 transition-all duration-150"
+                                    style={{ width: `${ratioPct}%` }}
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            <div
+                              className={`text-right font-mono text-xs font-bold tabular-nums ${
+                                item.direction === "neutral"
+                                  ? "text-slate-500"
+                                  : isPos
+                                    ? "text-rose-700"
+                                    : "text-teal-700"
+                              }`}
+                            >
+                              {isPos ? "+" : ""}
+                              {formatNumber(item.shapValue, 3)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Runtime Guardrails Strip */}
+                  <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
+                    <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/80">
+                      <p className="text-slate-500">Engine</p>
+                      <p className="mt-0.5 font-mono font-semibold text-slate-800">
+                        Pure TS JSON
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/80">
+                      <p className="text-slate-500">Model Size</p>
+                      <p className="mt-0.5 font-mono font-semibold text-slate-800">
+                        0.204 MB (&lt; 1.5)
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/80">
+                      <p className="text-slate-500">Data Source</p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] font-semibold text-amber-800">
+                        synthetic_80k
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/80">
+                      <p className="text-slate-500">ONNX Runtime</p>
+                      <p className="mt-0.5 font-mono font-semibold text-rose-700">
+                        Disabled (V1)
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
             </section>
           </div>
         </div>
@@ -825,10 +1270,10 @@ export default function HomePage() {
       <footer className="mt-8 border-t border-slate-200/80 bg-white/70 py-5 text-center text-xs text-slate-500">
         <div className="mx-auto max-w-7xl space-y-1 px-4 sm:px-6 lg:px-8">
           <p>
-            AquaTwin AI (V1 Foundation — TASK-001) · Next.js App Router + TypeScript + Tailwind CSS (Vercel Free Tier Ready)
+            AquaTwin AI (V1 — TASK-003: Pure TS Tree Engine + Exact TreeSHAP) · Next.js App Router + TypeScript + Tailwind CSS (Vercel Free Tier Ready)
           </p>
           <p>
-            References: Metcalf &amp; Eddy (5th Ed.) · Ministry of Industry Notification B.E. 2560 · Industrial Estate Benchmark Criteria
+            References: Metcalf &amp; Eddy (5th Ed.) · Ministry of Industry Notification B.E. 2560 · Industrial Estate Benchmark Criteria · Lundberg et al. (2020) TreeSHAP
           </p>
         </div>
       </footer>

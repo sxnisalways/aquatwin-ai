@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="AquaTwin AI">
+  <defs>
+    <linearGradient id="aquaGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="100%" stop-color="#0d9488" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#aquaGrad)" />
+  <path
+    d="M32 14C32 14 18 30.2 18 39.5C18 47.232 24.268 53.5 32 53.5C39.732 53.5 46 47.232 46 39.5C46 30.2 32 14 32 14Z"
+    fill="#ffffff"
+  />
+  <path
+    d="M25.5 40.5C25.5 44.09 28.41 47 32 47"
+    fill="none"
+    stroke="#0284c7"
+    stroke-width="3"
+    stroke-linecap="round"
+  />
+</svg>
