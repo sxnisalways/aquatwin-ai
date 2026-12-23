@@ -35,6 +35,11 @@ import {
   loadCompiledModelFromUrl,
   predictAndExplainSoftSensor,
 } from "@/lib/ml/treeEngine";
+import Bsm2ScenarioChart, {
+  Bsm2ScenarioPoint,
+  Bsm2ScenariosPayload,
+  ScenarioId,
+} from "@/components/Bsm2ScenarioChart";
 
 type NumericFieldConfig<T> = {
   key: keyof T;
@@ -204,14 +209,14 @@ type SoftSensorFieldConfig = {
 };
 
 const SOFT_SENSOR_FIELDS: SoftSensorFieldConfig[] = [
-  { key: "Influent_BOD_mgL", label: "Influent BOD₅", unit: "mg/L", min: 80, max: 520, step: 5, defaultValue: 240 },
-  { key: "Influent_COD_mgL", label: "Influent COD", unit: "mg/L", min: 180, max: 1200, step: 10, defaultValue: 500 },
-  { key: "Influent_TSS_mgL", label: "Influent TSS", unit: "mg/L", min: 60, max: 600, step: 5, defaultValue: 210 },
-  { key: "Influent_TKN_mgL", label: "Influent TKN", unit: "mg/L", min: 12, max: 95, step: 1, defaultValue: 42 },
-  { key: "Flow_m3d", label: "Flowrate (Q)", unit: "m³/d", min: 900, max: 5200, step: 50, defaultValue: 2500 },
-  { key: "MLSS_mgL", label: "MLSS", unit: "mg/L", min: 1500, max: 5000, step: 50, defaultValue: 3000 },
-  { key: "DO_mgL", label: "DO (Aeration)", unit: "mg/L", min: 0.3, max: 5.0, step: 0.1, defaultValue: 2.0 },
-  { key: "Temp_C", label: "Temperature", unit: "°C", min: 18, max: 41, step: 0.5, defaultValue: 29.0 },
+  { key: "Influent_BOD_mgL", label: "Influent BOD₅", unit: "mg/L", min: 35, max: 580, step: 5, defaultValue: 194 },
+  { key: "Influent_COD_mgL", label: "Influent COD", unit: "mg/L", min: 80, max: 1100, step: 10, defaultValue: 376 },
+  { key: "Influent_TSS_mgL", label: "Influent TSS", unit: "mg/L", min: 45, max: 715, step: 5, defaultValue: 207 },
+  { key: "Influent_TKN_mgL", label: "Influent TKN", unit: "mg/L", min: 5, max: 105, step: 1, defaultValue: 52.8 },
+  { key: "Flow_m3d", label: "Flowrate (Q)", unit: "m³/d", min: 5000, max: 86000, step: 250, defaultValue: 18264 },
+  { key: "MLSS_mgL", label: "MLSS (R5)", unit: "mg/L", min: 1700, max: 5250, step: 50, defaultValue: 3055 },
+  { key: "DO_mgL", label: "DO (R5)", unit: "mg/L", min: 0.01, max: 6.75, step: 0.05, defaultValue: 2.32 },
+  { key: "Temp_C", label: "Temperature", unit: "°C", min: 9.5, max: 20.5, step: 0.25, defaultValue: 15.0 },
 ];
 
 const SOFT_SENSOR_FIELD_MAP: Record<string, SoftSensorFieldConfig> =
@@ -227,31 +232,31 @@ const SOFT_SENSOR_PRESETS: {
   values: Record<string, number>;
 }[] = [
   {
-    id: "normal",
-    label: "โหลดปกติ",
+    id: "dry_normal",
+    label: "Dry Normal (BSM2)",
     values: {
-      Influent_BOD_mgL: 240,
-      Influent_COD_mgL: 500,
-      Influent_TSS_mgL: 210,
-      Influent_TKN_mgL: 42,
-      Flow_m3d: 2500,
-      MLSS_mgL: 3000,
-      DO_mgL: 2.0,
-      Temp_C: 29.0,
+      Influent_BOD_mgL: 194,
+      Influent_COD_mgL: 376,
+      Influent_TSS_mgL: 207,
+      Influent_TKN_mgL: 52.8,
+      Flow_m3d: 18264,
+      MLSS_mgL: 3055,
+      DO_mgL: 2.32,
+      Temp_C: 15.0,
     },
   },
   {
-    id: "shock_low_do",
-    label: "โหลดสูง + DO ต่ำ",
+    id: "storm_low_do",
+    label: "Storm Shock + Low DO",
     values: {
-      Influent_BOD_mgL: 420,
-      Influent_COD_mgL: 980,
-      Influent_TSS_mgL: 460,
-      Influent_TKN_mgL: 78,
-      Flow_m3d: 4400,
-      MLSS_mgL: 2000,
-      DO_mgL: 0.5,
-      Temp_C: 35.0,
+      Influent_BOD_mgL: 350,
+      Influent_COD_mgL: 680,
+      Influent_TSS_mgL: 440,
+      Influent_TKN_mgL: 65,
+      Flow_m3d: 72000,
+      MLSS_mgL: 4800,
+      DO_mgL: 0.02,
+      Temp_C: 13.0,
     },
   },
 ];
@@ -264,6 +269,14 @@ function formatNumber(value: number, digits = 2): string {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });
+}
+
+function pointFeaturesToMap(values: number[]): Record<string, number> {
+  const next: Record<string, number> = {};
+  for (let i = 0; i < SOFT_SENSOR_FIELDS.length; i++) {
+    next[SOFT_SENSOR_FIELDS[i].key] = values[i] ?? SOFT_SENSOR_FIELDS[i].defaultValue;
+  }
+  return next;
 }
 
 export default function HomePage() {
@@ -283,6 +296,11 @@ export default function HomePage() {
   const [modelLoading, setModelLoading] = useState<boolean>(true);
   const [modelError, setModelError] = useState<string | null>(null);
 
+  const [bsm2Data, setBsm2Data] = useState<Bsm2ScenariosPayload | null>(null);
+  const [bsm2Error, setBsm2Error] = useState<string | null>(null);
+  const [activeScenario, setActiveScenario] = useState<ScenarioId>("storm");
+  const [selectedPointIdx, setSelectedPointIdx] = useState<number>(0);
+
   useEffect(() => {
     let active = true;
     setModelLoading(true);
@@ -300,10 +318,56 @@ export default function HomePage() {
         );
         setModelLoading(false);
       });
+
+    fetch("/data/bsm2_scenarios.json", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`Failed to load bsm2_scenarios.json (HTTP ${res.status}).`);
+        }
+        return (await res.json()) as Bsm2ScenariosPayload;
+      })
+      .then((payload) => {
+        if (!active) return;
+        setBsm2Data(payload);
+        // Default focus: Storm Shock peak point so reviewers immediately see dynamic behavior
+        const stormPts = payload.scenarios.storm.points;
+        let peakIdx = 0;
+        for (let i = 1; i < stormPts.length; i++) {
+          if (stormPts[i].bod_eff > stormPts[peakIdx].bod_eff) peakIdx = i;
+        }
+        setSelectedPointIdx(peakIdx);
+        setMlFeatures(pointFeaturesToMap(stormPts[peakIdx].f));
+      })
+      .catch((err) => {
+        if (!active) return;
+        setBsm2Error(
+          err instanceof Error ? err.message : "Failed to load BSM2 scenarios."
+        );
+      });
+
     return () => {
       active = false;
     };
   }, []);
+
+  const handleSelectScenario = (id: ScenarioId) => {
+    setActiveScenario(id);
+    const scenario = bsm2Data?.scenarios[id];
+    if (!scenario || scenario.points.length === 0) return;
+    let peakIdx = 0;
+    for (let i = 1; i < scenario.points.length; i++) {
+      if (scenario.points[i].bod_eff > scenario.points[peakIdx].bod_eff) {
+        peakIdx = i;
+      }
+    }
+    setSelectedPointIdx(peakIdx);
+    setMlFeatures(pointFeaturesToMap(scenario.points[peakIdx].f));
+  };
+
+  const handleSelectScenarioPoint = (idx: number, point: Bsm2ScenarioPoint) => {
+    setSelectedPointIdx(idx);
+    setMlFeatures(pointFeaturesToMap(point.f));
+  };
 
   const sizingOutcome = useMemo(() => {
     try {
@@ -898,7 +962,24 @@ export default function HomePage() {
               </div>
             </section>
 
-            {/* Live AI Soft-Sensor & Exact TreeSHAP Panel (TASK-003) */}
+            {/* V2: 14-Day IWA BSM2 Digital Twin Viewer (Pure SVG) */}
+            {bsm2Error && (
+              <section className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                ไม่สามารถโหลดข้อมูล BSM2 Scenarios: {bsm2Error}
+              </section>
+            )}
+            {bsm2Data && (
+              <Bsm2ScenarioChart
+                payload={bsm2Data}
+                compiledModel={compiledModel}
+                activeScenario={activeScenario}
+                onSelectScenario={handleSelectScenario}
+                selectedIndex={selectedPointIdx}
+                onSelectPoint={handleSelectScenarioPoint}
+              />
+            )}
+
+            {/* Live AI Soft-Sensor & Exact TreeSHAP Panel (V2 BSM2-Trained) */}
             <section
               aria-label="AI Soft-Sensor and TreeSHAP"
               className="rounded-2xl border border-cyan-200 bg-white p-5 shadow-sm sm:p-6"
@@ -914,7 +995,7 @@ export default function HomePage() {
                       AI Soft-Sensor &amp; Live TreeSHAP ({softSensorResult.targetName})
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      ทำนายค่า Effluent BOD₅ และอธิบายอิทธิพลรายตัวแปรแบบ Exact Path-Dependent TreeSHAP ในเบราว์เซอร์ (Pure TypeScript, ไม่ใช้ onnxruntime-web)
+                      ทำนายค่า Effluent BOD₅ จากแบบจำลอง IWA BSM2 (ASM1 + Secondary Clarifier) และอธิบายอิทธิพลรายตัวแปรแบบ Exact Path-Dependent TreeSHAP ในเบราว์เซอร์ (Pure TypeScript, ไม่ใช้ onnxruntime-web)
                     </p>
                   </div>
                 </div>
@@ -942,11 +1023,11 @@ export default function HomePage() {
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
                 <div>
                   <span className="font-bold">Data Transparency Notice:</span>{" "}
-                  โมเดลนี้เทรนจาก{" "}
+                  โมเดลและกราฟ 14 วันนี้สร้างจากแบบจำลองฟิสิกส์{" "}
                   <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px] font-semibold">
-                    synthetic_80k_smoke_benchmark
+                    iwa_bsm2_python_simulation
                   </code>{" "}
-                  (ข้อมูล Benchmark/Simulator เพื่อทดสอบ Pipeline เท่านั้น —{" "}
+                  (<strong>IWA BSM2</strong> · <code className="font-mono text-[11px]">bsm2-python 0.0.18</code>, ASM1 + Secondary Clarifier — ข้อมูล Benchmark/Simulator เท่านั้น,{" "}
                   <strong>ไม่ใช่ข้อมูลโรงงานอุตสาหกรรมจริงในประเทศไทย</strong>)
                 </div>
               </div>
@@ -955,7 +1036,7 @@ export default function HomePage() {
               {modelLoading && (
                 <div className="mt-4 flex items-center gap-2.5 rounded-xl bg-slate-50 px-4 py-6 text-sm text-slate-600">
                   <Activity className="h-4 w-4 animate-spin text-cyan-600" />
-                  <span>กำลังโหลดและคอมไพล์โมเดล /models/model.json (0.204 MB)...</span>
+                  <span>กำลังโหลดและคอมไพล์โมเดล /models/model.json (0.201 MB)...</span>
                 </div>
               )}
 
@@ -1050,7 +1131,7 @@ export default function HomePage() {
                             </p>
                           </div>
                           <div className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200/80">
-                            <p className="text-[11px] text-slate-500">Test Metrics (Smoke)</p>
+                            <p className="text-[11px] text-slate-500">Test Metrics (BSM2)</p>
                             <p className="mt-0.5 font-mono text-xs font-bold text-slate-900 tabular-nums">
                               R² {formatNumber(compiledModel.raw.metrics.r2, 3)}
                             </p>
@@ -1244,19 +1325,19 @@ export default function HomePage() {
                     <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/80">
                       <p className="text-slate-500">Model Size</p>
                       <p className="mt-0.5 font-mono font-semibold text-slate-800">
-                        0.204 MB (&lt; 1.5)
+                        0.201 MB (&lt; 1.5)
                       </p>
                     </div>
                     <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/80">
                       <p className="text-slate-500">Data Source</p>
-                      <p className="mt-0.5 truncate font-mono text-[11px] font-semibold text-amber-800">
-                        synthetic_80k
+                      <p className="mt-0.5 truncate font-mono text-[11px] font-semibold text-sky-800">
+                        iwa_bsm2_python
                       </p>
                     </div>
                     <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/80">
                       <p className="text-slate-500">ONNX Runtime</p>
                       <p className="mt-0.5 font-mono font-semibold text-rose-700">
-                        Disabled (V1)
+                        Disabled (V1/V2)
                       </p>
                     </div>
                   </div>
@@ -1270,10 +1351,10 @@ export default function HomePage() {
       <footer className="mt-8 border-t border-slate-200/80 bg-white/70 py-5 text-center text-xs text-slate-500">
         <div className="mx-auto max-w-7xl space-y-1 px-4 sm:px-6 lg:px-8">
           <p>
-            AquaTwin AI (V1 — TASK-003: Pure TS Tree Engine + Exact TreeSHAP) · Next.js App Router + TypeScript + Tailwind CSS (Vercel Free Tier Ready)
+            AquaTwin AI (V2 — TASK-004: IWA BSM2 Digital Twin + Pure TS Exact TreeSHAP) · Next.js App Router + TypeScript + Tailwind CSS (Vercel Free Tier Ready)
           </p>
           <p>
-            References: Metcalf &amp; Eddy (5th Ed.) · Ministry of Industry Notification B.E. 2560 · Industrial Estate Benchmark Criteria · Lundberg et al. (2020) TreeSHAP
+            References: Metcalf &amp; Eddy (5th Ed.) · Ministry of Industry Notification B.E. 2560 · IWA BSM2 (bsm2-python 0.0.18) · Lundberg et al. (2020) TreeSHAP
           </p>
         </div>
       </footer>

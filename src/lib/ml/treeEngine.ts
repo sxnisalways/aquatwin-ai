@@ -121,8 +121,22 @@ export interface CompactModelMetrics {
 
 export interface CompactModelSplitInfo {
   strategy: string;
+  n_runs?: number;
   train_rows: number;
   test_rows: number;
+}
+
+export interface CompactFeatureRange {
+  min: number;
+  max: number;
+  default: number;
+}
+
+export interface CompactDoSanityCheck {
+  do_mgL: number[];
+  pred_bod_mgL: number[];
+  delta_4_0_minus_0_02?: number;
+  delta_4_0_minus_0_4?: number;
 }
 
 export interface CompactXGBoostModel {
@@ -132,6 +146,7 @@ export interface CompactXGBoostModel {
   target: string;
   target_unit: string;
   data_source: string;
+  simulator?: string;
   is_benchmark_or_simulator: boolean;
   transparency_note?: string;
   trained_at_iso?: string;
@@ -139,6 +154,8 @@ export interface CompactXGBoostModel {
   base_score: number;
   learning_rate: number;
   features: string[];
+  feature_ranges?: Record<string, CompactFeatureRange>;
+  do_sanity_check?: CompactDoSanityCheck;
   n_trees: number;
   metrics: CompactModelMetrics;
   trees: CompactExportedTree[];
@@ -364,7 +381,17 @@ export async function loadCompiledModelFromUrl(
     throw new Error(`Failed to load model from ${url} (HTTP ${response.status}).`);
   }
   const json = (await response.json()) as CompactXGBoostModel;
-  return compileCompactModel(json);
+  const ensemble = compileCompactModel(json);
+  // Warm up V8 JIT so the first displayed UI inference latency reflects steady-state speed
+  const warmBuf = ensemble.featureBuffer;
+  for (let i = 0; i < ensemble.featureCount; i++) {
+    const def = ensemble.raw.feature_ranges?.[ensemble.featureNames[i]]?.default;
+    warmBuf[i] = Number.isFinite(def) ? (def as number) : 0;
+  }
+  for (let w = 0; w < 5; w++) {
+    predictAndExplainArray(ensemble, warmBuf);
+  }
+  return ensemble;
 }
 
 /**

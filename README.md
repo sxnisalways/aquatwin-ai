@@ -13,9 +13,12 @@ Water-side Environmental Engineering portfolio web application built with **Next
   - **Mode 1 (`factory_2560`):** Ministry of Industry Notification B.E. 2560 (`BOD <= 20`, `COD <= 120`, `TSS <= 50`, `TKN <= 100`, `Oil & Grease <= 5 mg/L`, `pH 5.5–9.0`, `Temp <= 40°C`).
   - **Mode 2 (`industrial_estate`):** Industrial Estate Central WWTP pretreatment acceptance benchmark (verify against each estate's official permit before regulatory filing).
 - **Pure TypeScript Tree Engine + Exact TreeSHAP Soft-Sensor** (`src/lib/ml/treeEngine.ts`)
-  - Zero-dependency client-side XGBoost evaluator and Exact Path-Dependent TreeSHAP explainer (Lundberg et al., 2020) reading `public/models/model.json` (`0.204 MB`, `synthetic_80k_smoke_benchmark`).
+  - Zero-dependency client-side XGBoost evaluator and Exact Path-Dependent TreeSHAP explainer (Lundberg et al., 2020) reading `public/models/model.json` (`0.201 MB`, `iwa_bsm2_python_simulation`, trained on 18 controlled 14-day `BSM2OL` runs, `R² = 0.936`).
   - Verified against Python `pred_contribs=True` in `scripts/parity_test.json` (`<= 1e-4` parity tolerance, `< 1.0 ms` average single-row latency).
-  - **Strictly NO `onnxruntime-web` in V1.**
+  - **Strictly NO `onnxruntime-web` or charting libraries.**
+- **V2: 14-Day IWA BSM2 Digital Twin Viewer** (`src/components/Bsm2ScenarioChart.tsx`)
+  - Pure SVG + Tailwind interactive comparison of IWA BSM2 Physics Effluent BOD₅ vs. Live Pure-TS AI Soft-Sensor across **Dry Weather**, **Rain Event**, and **Storm Shock** 14-day scenarios (`public/data/bsm2_scenarios.json`, `65.5 KB`).
+  - Click or scrub any timestamp to sync all 8 operating features directly into the TreeSHAP panel.
 - **Responsive UI** (`src/app/page.tsx`)
   - Touch-friendly layout for iPad and Desktop with real-time recalculation, regulation mode toggle, preset test cases, live AI Soft-Sensor & TreeSHAP diverging bar chart, and mandatory Data Transparency notices.
 
@@ -28,6 +31,9 @@ npm run verify:ml     # Verifies Pure TS TreeSHAP parity (5 rows) & latency (1,0
 npm run typecheck     # TypeScript strict check
 npm run build         # Production build (Vercel Free Tier compatible)
 npm run dev           # Local development server
+
+# Regenerate V2 IWA BSM2 scenarios + model.json + parity_test.json (Python .venv):
+.venv/bin/python scripts/train_bsm2_v2.py
 ```
 
 ## Project Structure
@@ -38,6 +44,8 @@ aquatwin-ai/
 ├── package.json
 ├── postcss.config.mjs
 ├── public/
+│   ├── data/
+│   │   └── bsm2_scenarios.json
 │   └── models/
 │       └── model.json
 ├── README.md
@@ -45,6 +53,7 @@ aquatwin-ai/
 ├── scripts/
 │   ├── parity_test.json
 │   ├── run_smoke_test.py
+│   ├── train_bsm2_v2.py
 │   ├── verify_tree_parity.mjs
 │   └── verify_v1_math.mjs
 ├── src/
@@ -53,6 +62,8 @@ aquatwin-ai/
 │   │   ├── icon.svg
 │   │   ├── layout.tsx
 │   │   └── page.tsx
+│   ├── components/
+│   │   └── Bsm2ScenarioChart.tsx
 │   └── lib/
 │       ├── engineering/
 │       │   └── activatedSludge.ts
